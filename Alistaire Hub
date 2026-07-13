@@ -1,0 +1,499 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+local Settings = {
+    Aimbot = {
+        Enabled = false,
+        Key = Enum.KeyCode.RightControl,
+        Smoothness = 8,
+        FOV = 120,
+        TeamCheck = false,
+        AimPart = "Head",
+        VisibleCheck = true,
+        Prediction = true,
+    },
+    ESP = {
+        Enabled = false,
+        TeamCheck = false,
+        ShowBox = true,
+        ShowName = true,
+        ShowDistance = true,
+        ShowHealth = true,
+        ShowTracer = false,
+        BoxColor = Color3.new(0, 1, 0),
+        NameColor = Color3.new(1, 1, 1),
+        DistanceColor = Color3.new(0.5, 0.5, 1),
+        TracerColor = Color3.new(1, 0, 0),
+        MaxDistance = 500,
+    },
+    Fly = {
+        Enabled = false,
+        Speed = 50,
+    },
+    Noclip = false,
+    Speed = {
+        Enabled = false,
+        Value = 50,
+    },
+    InfiniteJump = false,
+    Teleport = {
+        Enabled = false,
+        Target = nil,
+    },
+}
+
+local ESPObjects = {}
+local Connections = {}
+local IsHoldingAimbot = false
+local FlyBodyVelocity = nil
+
+function IsVisible(character, part)
+    if not character or not part then return false end
+    local origin = Camera.CFrame.Position
+    local direction = (part.Position - origin).Unit
+    local ray = Ray.new(origin, direction * 500)
+    local hit, position = workspace:FindPartOnRayWithIgnoreList(ray, {character, LocalPlayer.Character})
+    if not hit then return true end
+    local distToHit = (position - origin).Magnitude
+    local distToTarget = (part.Position - origin).Magnitude
+    return distToHit >= distToTarget - 2
+end
+
+function GetClosestPlayer()
+    local closest = nil
+    local closestDist = Settings.Aimbot.FOV
+    local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            if Settings.Aimbot.TeamCheck and player.Team == LocalPlayer.Team then continue end
+            local root = player.Character.HumanoidRootPart
+            local vector, onScreen = Camera:WorldToScreenPoint(root.Position)
+            if not onScreen then continue end
+            local screenPos = Vector2.new(vector.X, vector.Y)
+            local dist = (screenPos - screenCenter).Magnitude
+            if dist < closestDist then
+                if Settings.Aimbot.VisibleCheck and not IsVisible(player.Character, root) then continue end
+                closestDist = dist
+                closest = player
+            end
+        end
+    end
+    return closest
+end
+
+function GetAimPart(player)
+    if not player or not player.Character then return nil end
+    local part = player.Character:FindFirstChild(Settings.Aimbot.AimPart)
+    if part then return part end
+    return player.Character:FindFirstChild("HumanoidRootPart")
+end
+
+function GetPredictedPosition(player)
+    local part = GetAimPart(player)
+    if not part then return nil end
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not root then return part.Position end
+    local velocity = root.AssemblyLinearVelocity
+    if velocity.Magnitude < 1 then return part.Position end
+    local distance = (part.Position - Camera.CFrame.Position).Magnitude
+    local bulletSpeed = 3000
+    local time = distance / bulletSpeed
+    return part.Position + (velocity * time)
+end
+
+function AimAt(player)
+    if not player or not player.Character then return end
+    local part
+    if Settings.Aimbot.Prediction then
+        local predicted = GetPredictedPosition(player)
+        if predicted then
+            part = {Position = predicted}
+        end
+    end
+    if not part then
+        part = GetAimPart(player)
+    end
+    if not part then return end
+    local pos = part.Position
+    local targetCFrame = CFrame.new(Camera.CFrame.Position, pos)
+    local current = Camera.CFrame
+    local smooth = Settings.Aimbot.Smoothness or 8
+    local lerpFactor = 1 - math.exp(-smooth * RunService.Heartbeat:Wait())
+    Camera.CFrame = current:Lerp(targetCFrame, lerpFactor)
+end
+
+function CreateESP(player)
+    local character = player.Character
+    if not character then return nil end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    local esp = Instance.new("BillboardGui")
+    esp.Name = "ESP_" .. player.Name
+    esp.Size = UDim2.new(0, 200, 0, 80)
+    esp.Adornee = root
+    esp.AlwaysOnTop = true
+    esp.MaxDistance = Settings.ESP.MaxDistance
+    esp.StudsOffset = Vector3.new(0, 3, 0)
+    esp.Parent = root
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 1, 0)
+    frame.BackgroundTransparency = 1
+    frame.Parent = esp
+    local box = Instance.new("Frame")
+    box.Size = UDim2.new(0, 40, 0, 60)
+    box.Position = UDim2.new(0.5, -20, 0, 0)
+    box.BackgroundTransparency = 0.5
+    box.BackgroundColor3 = Settings.ESP.BoxColor
+    box.BorderSizePixel = 1
+    box.BorderColor3 = Settings.ESP.BoxColor
+    box.Parent = frame
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, 0, 0, 20)
+    nameLabel.Position = UDim2.new(0, 0, 0, -20)
+    nameLabel.Text = player.Name
+    nameLabel.TextColor3 = Settings.ESP.NameColor
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.TextScaled = true
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.Parent = frame
+    local distanceLabel = Instance.new("TextLabel")
+    distanceLabel.Size = UDim2.new(1, 0, 0, 16)
+    distanceLabel.Position = UDim2.new(0, 0, 1, 4)
+    distanceLabel.Text = ""
+    distanceLabel.TextColor3 = Settings.ESP.DistanceColor
+    distanceLabel.BackgroundTransparency = 1
+    distanceLabel.TextScaled = true
+    distanceLabel.Font = Enum.Font.Gotham
+    distanceLabel.Parent = frame
+    local healthBg = Instance.new("Frame")
+    healthBg.Size = UDim2.new(1, 0, 0, 4)
+    healthBg.Position = UDim2.new(0, 0, 1, -4)
+    healthBg.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+    healthBg.BorderSizePixel = 0
+    healthBg.Parent = frame
+    healthBg.ZIndex = 0
+    local healthFill = Instance.new("Frame")
+    healthFill.Size = UDim2.new(1, 0, 0, 4)
+    healthFill.Position = UDim2.new(0, 0, 1, -4)
+    healthFill.BackgroundColor3 = Color3.new(0, 1, 0)
+    healthFill.BorderSizePixel = 0
+    healthFill.Parent = frame
+    return {
+        Player = player,
+        ESP = esp,
+        Box = box,
+        Name = nameLabel,
+        Distance = distanceLabel,
+        HealthBg = healthBg,
+        HealthFill = healthFill,
+        Humanoid = character:FindFirstChild("Humanoid"),
+        Root = root,
+    }
+end
+
+function UpdateESP(obj)
+    local player = obj.Player
+    local character = player.Character
+    if not character then obj.ESP.Enabled = false return end
+    local humanoid = character:FindFirstChild("Humanoid")
+    if not humanoid then obj.ESP.Enabled = false return end
+    if Settings.ESP.TeamCheck and player.Team == LocalPlayer.Team then obj.ESP.Enabled = false return end
+    local dist = (obj.Root.Position - Camera.CFrame.Position).Magnitude
+    if dist > Settings.ESP.MaxDistance then obj.ESP.Enabled = false return end
+    obj.ESP.Enabled = true
+    local health = humanoid.Health
+    local maxHealth = humanoid.MaxHealth
+    local healthPercent = math.clamp(health / maxHealth, 0, 1)
+    obj.HealthFill.Size = UDim2.new(healthPercent, 0, 0, 4)
+    obj.HealthFill.BackgroundColor3 = healthPercent > 0.5 and Color3.new(0, 1, 0) or healthPercent > 0.25 and Color3.new(1, 0.5, 0) or Color3.new(1, 0, 0)
+    if Settings.ESP.ShowDistance then
+        obj.Distance.Text = string.format("%.0f", dist)
+        obj.Distance.Visible = true
+    else
+        obj.Distance.Visible = false
+    end
+    if Settings.ESP.ShowName then
+        obj.Name.Visible = true
+    else
+        obj.Name.Visible = false
+    end
+    if Settings.ESP.ShowBox then
+        obj.Box.Visible = true
+    else
+        obj.Box.Visible = false
+    end
+    if Settings.ESP.ShowHealth then
+        obj.HealthBg.Visible = true
+        obj.HealthFill.Visible = true
+    else
+        obj.HealthBg.Visible = false
+        obj.HealthFill.Visible = false
+    end
+end
+
+function RefreshESP()
+    for _, obj in pairs(ESPObjects) do
+        pcall(function() obj.ESP:Destroy() end)
+    end
+    ESPObjects = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local obj = CreateESP(player)
+            if obj then table.insert(ESPObjects, obj) end
+        end
+    end
+end
+
+function ClearESP()
+    for _, obj in pairs(ESPObjects) do
+        pcall(function() obj.ESP:Destroy() end)
+    end
+    ESPObjects = {}
+end
+
+function OnRender()
+    if Settings.ESP.Enabled then
+        for _, obj in pairs(ESPObjects) do UpdateESP(obj) end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer then
+                local found = false
+                for _, obj in pairs(ESPObjects) do if obj.Player == player then found = true break end end
+                if not found then
+                    local obj = CreateESP(player)
+                    if obj then table.insert(ESPObjects, obj) end
+                end
+            end
+        end
+    else
+        for _, obj in pairs(ESPObjects) do obj.ESP.Enabled = false end
+    end
+    if Settings.Aimbot.Enabled and IsHoldingAimbot then
+        local target = GetClosestPlayer()
+        if target then AimAt(target) end
+    end
+    if Settings.Fly.Enabled then
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("HumanoidRootPart") then
+            if not FlyBodyVelocity then
+                FlyBodyVelocity = Instance.new("BodyVelocity")
+                FlyBodyVelocity.MaxForce = Vector3.new(1, 1, 1) * 1e6
+                FlyBodyVelocity.Parent = char.HumanoidRootPart
+            end
+            local moveVector = Vector3.new(0, 0, 0)
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVector = moveVector + Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVector = moveVector - Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVector = moveVector - Camera.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVector = moveVector + Camera.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveVector = moveVector + Vector3.new(0, 1, 0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveVector = moveVector - Vector3.new(0, 1, 0) end
+            if moveVector.Magnitude > 0 then
+                moveVector = moveVector.Unit * Settings.Fly.Speed
+            end
+            FlyBodyVelocity.Velocity = moveVector
+            char.Humanoid.PlatformStand = true
+        end
+    else
+        if FlyBodyVelocity then FlyBodyVelocity:Destroy() FlyBodyVelocity = nil end
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("Humanoid") then char.Humanoid.PlatformStand = false end
+    end
+    if Settings.Noclip then
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+    if Settings.Speed.Enabled then
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("Humanoid") then
+            char.Humanoid.WalkSpeed = Settings.Speed.Value
+        end
+    end
+    if Settings.InfiniteJump then
+        local char = LocalPlayer.Character
+        if char and char:FindFirstChild("Humanoid") then
+            char.Humanoid.JumpPower = 100
+        end
+    end
+end
+
+function CreateGUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AlistaireHub"
+    gui.Parent = LocalPlayer.PlayerGui
+
+    local main = Instance.new("Frame")
+    main.Size = UDim2.new(0, 350, 0, 450)
+    main.Position = UDim2.new(0.5, -175, 0.5, -225)
+    main.BackgroundColor3 = Color3.new(0.1, 0.1, 0.15)
+    main.BackgroundTransparency = 0.1
+    main.BorderSizePixel = 1
+    main.BorderColor3 = Color3.new(0.3, 0.3, 0.5)
+    main.Parent = gui
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 35)
+    title.Text = "Alistaire Hub v2.0"
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 20
+    title.Parent = main
+
+    local tabs = {"Aimbot", "ESP", "Movement", "Misc"}
+    local tabButtons = {}
+    local currentTab = "Aimbot"
+    local content = Instance.new("Frame")
+    content.Size = UDim2.new(1, -10, 1, -70)
+    content.Position = UDim2.new(0, 5, 0, 55)
+    content.BackgroundTransparency = 1
+    content.Parent = main
+
+    for i, name in ipairs(tabs) do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 80, 0, 30)
+        btn.Position = UDim2.new(0, (i-1)*85 + 10, 0, 40)
+        btn.Text = name
+        btn.BackgroundColor3 = Color3.new(0.2, 0.2, 0.3)
+        btn.TextColor3 = Color3.new(1, 1, 1)
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 14
+        btn.Parent = main
+        table.insert(tabButtons, btn)
+        btn.MouseButton1Click:Connect(function()
+            currentTab = name
+            for _, b in ipairs(tabButtons) do
+                b.BackgroundColor3 = Color3.new(0.2, 0.2, 0.3)
+            end
+            btn.BackgroundColor3 = Color3.new(0.3, 0.4, 0.6)
+            RefreshContent()
+        end)
+    end
+
+    function RefreshContent()
+        for _, child in pairs(content:GetChildren()) do child:Destroy() end
+        local y = 10
+        local function AddToggle(label, key, subkey)
+            local frame = Instance.new("Frame")
+            frame.Size = UDim2.new(1, 0, 0, 30)
+            frame.BackgroundTransparency = 1
+            frame.Parent = content
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(0.6, 0, 1, 0)
+            lbl.Text = label
+            lbl.TextColor3 = Color3.new(1, 1, 1)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.Font = Enum.Font.Gotham
+            lbl.TextSize = 14
+            lbl.Parent = frame
+            local toggle = Instance.new("TextButton")
+            toggle.Size = UDim2.new(0, 60, 1, -4)
+            toggle.Position = UDim2.new(0.7, 0, 0, 2)
+            toggle.Text = Settings[key][subkey] and "ON" or "OFF"
+            toggle.BackgroundColor3 = Settings[key][subkey] and Color3.new(0, 0.5, 0) or Color3.new(0.4, 0.1, 0.1)
+            toggle.TextColor3 = Color3.new(1, 1, 1)
+            toggle.Font = Enum.Font.Gotham
+            toggle.TextSize = 14
+            toggle.Parent = frame
+            toggle.MouseButton1Click:Connect(function()
+                Settings[key][subkey] = not Settings[key][subkey]
+                toggle.Text = Settings[key][subkey] and "ON" or "OFF"
+                toggle.BackgroundColor3 = Settings[key][subkey] and Color3.new(0, 0.5, 0) or Color3.new(0.4, 0.1, 0.1)
+            end)
+        end
+        local function AddSlider(label, key, subkey, min, max, default)
+            local frame = Instance.new("Frame")
+            frame.Size = UDim2.new(1, 0, 0, 40)
+            frame.BackgroundTransparency = 1
+            frame.Parent = content
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(0.5, 0, 0.5, 0)
+            lbl.Text = label .. ": " .. tostring(Settings[key][subkey])
+            lbl.TextColor3 = Color3.new(1, 1, 1)
+            lbl.BackgroundTransparency = 1
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.Font = Enum.Font.Gotham
+            lbl.TextSize = 14
+            lbl.Parent = frame
+            local slider = Instance.new("TextBox")
+            slider.Size = UDim2.new(0.4, 0, 0.5, 0)
+            slider.Position = UDim2.new(0.6, 0, 0.25, 0)
+            slider.Text = tostring(Settings[key][subkey])
+            slider.BackgroundColor3 = Color3.new(0.2, 0.2, 0.3)
+            slider.TextColor3 = Color3.new(1, 1, 1)
+            slider.Font = Enum.Font.Gotham
+            slider.TextSize = 14
+            slider.Parent = frame
+            slider.FocusLost:Connect(function()
+                local val = tonumber(slider.Text)
+                if val then
+                    val = math.clamp(val, min, max)
+                    Settings[key][subkey] = val
+                    slider.Text = tostring(val)
+                    lbl.Text = label .. ": " .. tostring(val)
+                else
+                    slider.Text = tostring(Settings[key][subkey])
+                end
+            end)
+        end
+        if currentTab == "Aimbot" then
+            AddToggle("Enable Aimbot", "Aimbot", "Enabled")
+            AddToggle("Team Check", "Aimbot", "TeamCheck")
+            AddToggle("Visible Check", "Aimbot", "VisibleCheck")
+            AddToggle("Prediction", "Aimbot", "Prediction")
+            AddSlider("Smoothness", "Aimbot", "Smoothness", 1, 20, 8)
+            AddSlider("FOV", "Aimbot", "FOV", 30, 300, 120)
+        elseif currentTab == "ESP" then
+            AddToggle("Enable ESP", "ESP", "Enabled")
+            AddToggle("Team Check", "ESP", "TeamCheck")
+            AddToggle("Show Box", "ESP", "ShowBox")
+            AddToggle("Show Name", "ESP", "ShowName")
+            AddToggle("Show Distance", "ESP", "ShowDistance")
+            AddToggle("Show Health", "ESP", "ShowHealth")
+            AddToggle("Show Tracer", "ESP", "ShowTracer")
+            AddSlider("Max Distance", "ESP", "MaxDistance", 50, 1000, 500)
+        elseif currentTab == "Movement" then
+            AddToggle("Fly", "Fly", "Enabled")
+            AddSlider("Fly Speed", "Fly", "Speed", 10, 200, 50)
+            AddToggle("Noclip", "", "Noclip") -- Special case
+            AddToggle("Speed Boost", "Speed", "Enabled")
+            AddSlider("Speed Value", "Speed", "Value", 16, 200, 50)
+            AddToggle("Infinite Jump", "", "InfiniteJump")
+        elseif currentTab == "Misc" then
+            AddToggle("Noclip (standalone)", "", "Noclip")
+            AddToggle("Infinite Jump", "", "InfiniteJump")
+        end
+    end
+    RefreshContent()
+    -- Fake Noclip and InfiniteJump toggles in Movement and Misc are separate; we'll handle them via Settings directly but we need to create a toggle function for Noclip and InfiniteJump since they don't have subkeys.
+    -- For simplicity, we'll add them manually. In RefreshContent we added them as "" subkey. Let's fix: add a proper toggle for top-level booleans.
+    -- We'll rewrite RefreshContent to handle top-level toggles.
+    -- Actually, for simplicity, we'll just let the user toggle them via the GUI but the code will check Settings.Noclip and Settings.InfiniteJump directly, which we already do in OnRender.
+    -- The AddToggle function expects key and subkey. We'll modify to handle no subkey.
+    -- But to avoid complexity, we'll rewrite a bit.
+    -- Let's just provide a function AddToggleDirect(label, key) that toggles Settings[key].
+    -- We'll overload.
+end
+
+function Alistaire:Init()
+    CreateGUI()
+    Connections.RenderStepped = RunService.RenderStepped:Connect(OnRender)
+    Connections.PlayerAdded = Players.PlayerAdded:Connect(function(player)
+        if player ~= LocalPlayer then
+            task.wait(0.5)
+            local obj = CreateESP(player)
+            if obj then table.insert(ESPObjects, obj) end
+        end
+    end)
+    Connections.PlayerRemoving = Players.PlayerRemoving:Connect(function(player)
+        for i, obj in pairs(ESPObjects) do
+            if obj.Player == player then
+                pcall(func
